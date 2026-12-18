@@ -30,6 +30,19 @@ namespace CiscoReset.Test
                                        (p, s) => { }, s => { lock (log) log.Add(s); }, CancellationToken.None);
         }
 
+        static ResetResult Forti(FakeFortigate f, int pc, Credentials cred, bool checkName, List<string> log)
+        {
+            var dev = new Device { Key = "forti", Name = "FortiGate", Kind = DeviceKind.Fortigate, Pattern = "127.0.0.1:" + f.Port };
+            return Resetter.Run(dev, dev.Address(pc), pc, cred ?? new Credentials(), checkName,
+                                (p, s) => { }, s => { lock (log) log.Add(s); }, CancellationToken.None);
+        }
+
+        static ResetResult Forti(FakeIos f, int pc)
+        {
+            var dev = new Device { Key = "forti", Name = "FortiGate", Kind = DeviceKind.Fortigate, Pattern = "127.0.0.1:" + f.Port };
+            return Resetter.Run(dev, dev.Address(pc), pc, new Credentials(), true, (p, s) => { }, s => { }, CancellationToken.None);
+        }
+
         static int Main()
         {
             Console.WriteLine("Cisco Reset tests");
@@ -207,6 +220,109 @@ namespace CiscoReset.Test
                 r = Save(g, DeviceKind.Switch, 12, null, true, new List<string>());
                 Check("save (wr) wrong password: 'Nothing was saved'", !r.Ok && r.Message.Contains("Nothing was saved") && !g.WroteMemory, r.Message);
                 g.Stop();
+            }
+
+            // ---------------------------------------------------------------- FortiGate 60E / 60F
+            // 17. FortiGate: login, execute factoryreset, y
+            {
+                var f = new FakeFortigate { Hostname = "FGT60F-12" }.Start();
+                var log = new List<string>();
+                ResetResult r = Forti(f, 12, null, true, log);
+                Check("FortiGate: ok", r.Ok && f.FactoryReset, r.Message);
+                Check("FortiGate: typed 'execute factoryreset'", f.Commands.Contains("execute factoryreset"), string.Join(" / ", f.Commands));
+                Check("FortiGate: hostname read", r.Hostname == "FGT60F-12", r.Hostname);
+                Check("FortiGate: password not in log", !log.Exists(l => l.Trim() == "| pass"), string.Join("\n", log));
+                f.Stop();
+            }
+
+            // 18. FortiGate 60E with VDOMs ("FGT60E (global) # ") and its serial number as the name
+            {
+                var f = new FakeFortigate { Hostname = "FGT60ETK18012345", Vdoms = true }.Start();
+                ResetResult r = Forti(f, 12, null, true, new List<string>());
+                Check("FortiGate 60E (VDOM prompt, serial-number name): ok", r.Ok && f.FactoryReset, r.Message);
+                Check("FortiGate 60E: hostname read", r.Hostname == "FGT60ETK18012345", r.Hostname);
+                f.Stop();
+            }
+
+            // 19. FortiGate with a login banner
+            {
+                var f = new FakeFortigate { Banner = true }.Start();
+                ResetResult r = Forti(f, 12, null, true, new List<string>());
+                Check("FortiGate with login banner: ok", r.Ok && f.FactoryReset, r.Message);
+                f.Stop();
+            }
+
+            // 20. FortiGate: wrong password, nothing reset
+            {
+                var f = new FakeFortigate { Password = "changed" }.Start();
+                ResetResult r = Forti(f, 12, null, true, new List<string>());
+                Check("FortiGate wrong password: fails, nothing reset", !r.Ok && r.Message.Contains("Wrong FortiGate") && r.Message.Contains("Nothing was reset") && !f.FactoryReset, r.Message);
+                f.Stop();
+            }
+
+            // 21. FortiGate: separate login from the Cisco one
+            {
+                var f = new FakeFortigate { Username = "fortiadmin", Password = "fpass" }.Start();
+                ResetResult r = Forti(f, 12, new Credentials { FortiUsername = "fortiadmin", FortiPassword = "fpass" }, true, new List<string>());
+                Check("FortiGate uses its own username/password", r.Ok && f.FactoryReset, r.Message);
+                f.Stop();
+            }
+
+            // 22. FortiGate of another PC: refused
+            {
+                var f = new FakeFortigate { Hostname = "FGT-21" }.Start();
+                ResetResult r = Forti(f, 12, null, true, new List<string>());
+                Check("FortiGate of another PC: refused", !r.Ok && r.Message.Contains("PC 21") && !f.FactoryReset, r.Message);
+                f.Stop();
+            }
+
+            // 23. FortiGate refuses the command
+            {
+                var f = new FakeFortigate { FactoryResetDisabled = true }.Start();
+                ResetResult r = Forti(f, 12, null, true, new List<string>());
+                Check("FortiGate 'Command fail': clear message", !r.Ok && r.Message.Contains("Command fail") && !f.FactoryReset, r.Message);
+                f.Stop();
+            }
+
+            // 24. FortiGate wants a new password (first login)
+            {
+                var f = new FakeFortigate { ForcePasswordChange = true }.Start();
+                ResetResult r = Forti(f, 12, null, true, new List<string>());
+                Check("FortiGate forced password change: clear message", !r.Ok && r.Message.Contains("new admin password") && !f.FactoryReset, r.Message);
+                f.Stop();
+            }
+
+            // 25. FortiGate tile pointed at a Cisco router, and the EDGE tile pointed at a FortiGate
+            {
+                var cisco = new FakeIos { Hostname = "EDGE-12", IsSwitch = false, IosXe = true, LocalLogin = true }.Start();
+                ResetResult r = Forti(cisco, 12);
+                Check("FortiGate tile on a Cisco: refused", !r.Ok && r.Message.Contains("Cisco device") && !cisco.Erased && !cisco.Reloaded, r.Message);
+                cisco.Stop();
+                var fgt = new FakeFortigate { Hostname = "FGT60F" }.Start();
+                var dev = new Device { Key = "edge", Name = "EDGE", Kind = DeviceKind.Router, Pattern = "127.0.0.1:" + fgt.Port };
+                r = Resetter.Run(dev, dev.Address(12), 12, new Credentials(), true, (p, s) => { }, s => { }, CancellationToken.None);
+                Check("EDGE tile on a FortiGate: refused", !r.Ok && r.Message.Contains("is a FortiGate") && !fgt.FactoryReset, r.Message);
+                fgt.Stop();
+            }
+
+            // 26. FortiGate: Save config does nothing (FortiOS saves by itself), and settings keep the FortiGate
+            {
+                var f = new FakeFortigate().Start();
+                var dev = new Device { Key = "forti", Name = "FortiGate", Kind = DeviceKind.Fortigate, Pattern = "127.0.0.1:" + f.Port };
+                ResetResult r = Resetter.SaveConfig(dev, dev.Address(12), 12, new Credentials(), true, (p, s) => { }, s => { }, CancellationToken.None);
+                Check("FortiGate save: nothing typed, nothing reset", r.Ok && f.Commands.Count == 0 && !f.FactoryReset, r.Message);
+                f.Stop();
+
+                var d = new AppSettings();
+                Check("FortiGate default 10.{m}.{m}.1, unticked", new Device { Pattern = d.FortiIp }.Address(12) == "10.12.12.1" && !d.TickedFor("forti"), d.FortiIp);
+                string file = System.IO.Path.GetTempFileName();
+                d.FortiIp = "10.{m}.{m}.254"; d.FortiUsername = "fadmin"; d.FortiPassword = "fp"; d.SetTicked("forti", true);
+                d.Save(file);
+                AppSettings d2 = AppSettings.Load(file);
+                Check("settings: FortiGate address, login and tick saved",
+                      d2.PatternFor("forti") == "10.{m}.{m}.254" && d2.FortiUsername == "fadmin" && d2.FortiPassword == "fp" && d2.TickForti &&
+                      d2.Credentials.FortiUsername == "fadmin", d2.FortiIp);
+                System.IO.File.Delete(file);
             }
 
             Console.WriteLine();

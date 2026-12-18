@@ -9,7 +9,7 @@ namespace CiscoReset
     public class SettingsForm : Form
     {
         readonly AppSettings s;
-        readonly TextBox txtUser, txtPass, txtEnable, txtCucm, txtEdge, txtTaas, txtBaba;
+        readonly TextBox txtUser, txtPass, txtEnable, txtCucm, txtEdge, txtForti, txtTaas, txtBaba, txtFortiUser, txtFortiPass;
         readonly CheckBox chkShow, chkName;
 
         public SettingsForm(AppSettings settings)
@@ -29,21 +29,29 @@ namespace CiscoReset
             t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-            Header(t, "Login (the same on every device)");
+            Header(t, "Cisco login (the same on every Cisco device)");
             txtUser = Field(t, "Username (login local):", s.Username, false);
             txtPass = Field(t, "Telnet password:", s.Password, true);
             txtEnable = Field(t, "Enable password:", s.EnablePassword, true);
             chkShow = new CheckBox { Text = "Show passwords", AutoSize = true, Margin = new Padding(3, 2, 3, 6) };
-            chkShow.CheckedChanged += (o, e) => { txtPass.UseSystemPasswordChar = txtEnable.UseSystemPasswordChar = !chkShow.Checked; };
             t.Controls.Add(new Label());
             t.Controls.Add(chkShow);
             Note(t, "The lab default is \"pass\". It is saved in CiscoReset.settings.ini, so don't use a real password here.");
 
+            Header(t, "FortiGate login");
+            txtFortiUser = Field(t, "Username:", s.FortiUsername, false);
+            txtFortiPass = Field(t, "Password:", s.FortiPassword, true);
+            chkShow.CheckedChanged += (o, e) =>
+            {
+                txtPass.UseSystemPasswordChar = txtEnable.UseSystemPasswordChar = txtFortiPass.UseSystemPasswordChar = !chkShow.Checked;
+            };
+
             Header(t, "Device addresses   ({m} = PC number, e.g. 10.{m}.1.4 = 10.12.1.4 on PC 12)");
             txtCucm = Field(t, "CUCM (step 1):", s.CucmIp, false);
             txtEdge = Field(t, "EDGE 4321 (step 2):", s.EdgeIp, false);
-            txtTaas = Field(t, "coreTAAS (step 3):", s.TaasIp, false);
-            txtBaba = Field(t, "coreBABA (step 4):", s.BabaIp, false);
+            txtForti = Field(t, "FortiGate 60E/F (step 3):", s.FortiIp, false);
+            txtTaas = Field(t, "coreTAAS (step 4):", s.TaasIp, false);
+            txtBaba = Field(t, "coreBABA (step 5):", s.BabaIp, false);
             Note(t, "Telnet port 23 is used. Add :port at the end to use another port.");
 
             Header(t, "Safety");
@@ -62,7 +70,8 @@ namespace CiscoReset
             {
                 var d = new AppSettings();
                 txtUser.Text = d.Username; txtPass.Text = d.Password; txtEnable.Text = d.EnablePassword;
-                txtCucm.Text = d.CucmIp; txtEdge.Text = d.EdgeIp; txtTaas.Text = d.TaasIp; txtBaba.Text = d.BabaIp;
+                txtCucm.Text = d.CucmIp; txtEdge.Text = d.EdgeIp; txtForti.Text = d.FortiIp; txtTaas.Text = d.TaasIp; txtBaba.Text = d.BabaIp;
+                txtFortiUser.Text = d.FortiUsername; txtFortiPass.Text = d.FortiPassword;
                 chkName.Checked = d.CheckName;
             };
             var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill, Margin = new Padding(0, 10, 0, 0) };
@@ -101,7 +110,7 @@ namespace CiscoReset
         {
             if (DialogResult == DialogResult.OK)
             {
-                foreach (TextBox tb in new[] { txtCucm, txtEdge, txtTaas, txtBaba })
+                foreach (TextBox tb in new[] { txtCucm, txtEdge, txtForti, txtTaas, txtBaba })
                 {
                     if (tb.Text.Trim().Length == 0)
                     {
@@ -116,6 +125,9 @@ namespace CiscoReset
                 s.EnablePassword = txtEnable.Text;
                 s.CucmIp = txtCucm.Text.Trim();
                 s.EdgeIp = txtEdge.Text.Trim();
+                s.FortiIp = txtForti.Text.Trim();
+                s.FortiUsername = txtFortiUser.Text.Trim();
+                s.FortiPassword = txtFortiPass.Text;
                 s.TaasIp = txtTaas.Text.Trim();
                 s.BabaIp = txtBaba.Text.Trim();
                 s.CheckName = chkName.Checked;
