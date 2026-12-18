@@ -1,4 +1,4 @@
-// Cisco Reset - the three lab devices and how to find this PC's number.
+// Cisco Reset - the lab devices and how to find this PC's number.
 // C# 5 / .NET Framework 4.5+ compatible.
 using System;
 using System.Net;
@@ -7,11 +7,11 @@ using System.Net.Sockets;
 
 namespace CiscoReset
 {
-    public enum DeviceKind { Switch, Router }
+    public enum DeviceKind { Switch, Router, Fortigate }
 
     public class Device
     {
-        public string Key;          // settings key: cucm, taas, baba
+        public string Key;          // settings key: cucm, edge, forti, taas, baba
         public string Name;         // shown on the tile
         public string Role;         // short description
         public DeviceKind Kind;

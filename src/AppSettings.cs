@@ -16,17 +16,23 @@ namespace CiscoReset
         public string TaasIp = "10.{m}.1.2";
         public string BabaIp = "10.{m}.1.4";
         public string EdgeIp = "10.{m}.{m}.1";   // Cisco ISR 4321 edge router, e.g. 10.12.12.1 on PC 12
+        // FortiGate 60E/60F edge firewall. It uses the same address as the Cisco EDGE router (a lab has one or
+        // the other), so it starts unticked. It has its own login: FortiOS has no enable password.
+        public string FortiIp = "10.{m}.{m}.1";
+        public string FortiUsername = "admin";
+        public string FortiPassword = "pass";
         public int PcNumber;              // 0 = use the number from the Wi-Fi IP
         public bool CheckName = true;     // refuse a device whose name ends in another PC's number
-        public bool TickCucm = true, TickTaas = true, TickBaba = true, TickEdge = true;
+        public bool TickCucm = true, TickTaas = true, TickBaba = true, TickEdge = true, TickForti = false;
 
-        /// <summary>The address pattern for a device key (cucm, edge, taas, baba).</summary>
+        /// <summary>The address pattern for a device key (cucm, edge, forti, taas, baba).</summary>
         public string PatternFor(string key)
         {
             switch (key)
             {
                 case "cucm": return CucmIp;
                 case "edge": return EdgeIp;
+                case "forti": return FortiIp;
                 case "taas": return TaasIp;
                 default: return BabaIp;
             }
@@ -38,6 +44,7 @@ namespace CiscoReset
             {
                 case "cucm": return TickCucm;
                 case "edge": return TickEdge;
+                case "forti": return TickForti;
                 case "taas": return TickTaas;
                 default: return TickBaba;
             }
@@ -49,6 +56,7 @@ namespace CiscoReset
             {
                 case "cucm": TickCucm = on; break;
                 case "edge": TickEdge = on; break;
+                case "forti": TickForti = on; break;
                 case "taas": TickTaas = on; break;
                 default: TickBaba = on; break;
             }
@@ -56,7 +64,11 @@ namespace CiscoReset
 
         public Credentials Credentials
         {
-            get { return new Credentials { Username = Username, Password = Password, EnablePassword = EnablePassword }; }
+            get
+            {
+                return new Credentials { Username = Username, Password = Password, EnablePassword = EnablePassword,
+                                         FortiUsername = FortiUsername, FortiPassword = FortiPassword };
+            }
         }
 
         public static AppSettings Load(string file)
@@ -80,6 +92,10 @@ namespace CiscoReset
                         case "coretaas": if (v.Length > 0) s.TaasIp = v; break;
                         case "corebaba": if (v.Length > 0) s.BabaIp = v; break;
                         case "edge": if (v.Length > 0) s.EdgeIp = v; break;
+                        case "fortigate": if (v.Length > 0) s.FortiIp = v; break;
+                        case "fortiusername": s.FortiUsername = v; break;
+                        case "fortipassword": s.FortiPassword = v; break;
+                        case "tickfortigate": s.TickForti = v != "0"; break;
                         case "pcnumber": s.PcNumber = int.TryParse(v, out n) && n > 0 && n < 255 ? n : 0; break;
                         case "checkname": s.CheckName = v != "0"; break;
                         case "tickcucm": s.TickCucm = v != "0"; break;
@@ -104,12 +120,16 @@ namespace CiscoReset
                 "EnablePassword=" + EnablePassword,
                 "CUCM=" + CucmIp,
                 "EDGE=" + EdgeIp,
+                "FORTIGATE=" + FortiIp,
+                "FortiUsername=" + FortiUsername,
+                "FortiPassword=" + FortiPassword,
                 "coreTAAS=" + TaasIp,
                 "coreBABA=" + BabaIp,
                 "PcNumber=" + (PcNumber > 0 ? PcNumber.ToString() : ""),
                 "CheckName=" + (CheckName ? "1" : "0"),
                 "TickCUCM=" + (TickCucm ? "1" : "0"),
                 "TickEDGE=" + (TickEdge ? "1" : "0"),
+                "TickFORTIGATE=" + (TickForti ? "1" : "0"),
                 "TickTAAS=" + (TickTaas ? "1" : "0"),
                 "TickBABA=" + (TickBaba ? "1" : "0")
             };

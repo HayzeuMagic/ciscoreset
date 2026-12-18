@@ -39,13 +39,15 @@ namespace CiscoReset
 
         // ================================================================== devices
         // The reset order matters: this PC reaches CUCM and the edge router through coreBABA,
-        // so the routers go first and coreBABA goes last.
+        // so the routers go first and coreBABA goes last. The FortiGate sits at the edge router's
+        // address (a lab has one or the other), so it goes in the same place.
         List<Device> MakeDevices()
         {
             return new List<Device>
             {
                 new Device { Key = "cucm", Name = "CUCM", Role = "Call manager (CME router)", Kind = DeviceKind.Router, Pattern = settings.CucmIp },
                 new Device { Key = "edge", Name = "EDGE", Role = "Edge router (Cisco ISR 4321, IOS-XE)", Kind = DeviceKind.Router, Pattern = settings.EdgeIp },
+                new Device { Key = "forti", Name = "FortiGate", Role = "Edge firewall (Fortinet FortiGate 60E / 60F)", Kind = DeviceKind.Fortigate, Pattern = settings.FortiIp },
                 new Device { Key = "taas", Name = "coreTAAS", Role = "Backup core switch", Kind = DeviceKind.Switch, Pattern = settings.TaasIp },
                 new Device { Key = "baba", Name = "coreBABA", Role = "Main core switch", Kind = DeviceKind.Switch, Pattern = settings.BabaIp },
             };
@@ -90,7 +92,7 @@ namespace CiscoReset
         {
             Text = "Cisco Reset  -  " + Environment.MachineName;
             Font = new Font("Segoe UI", 9f);
-            ClientSize = new Size(940, 760);   // room for the four device tiles side by side
+            ClientSize = new Size(1160, 760);   // room for the five device tiles side by side
             MinimumSize = new Size(720, 600);
             StartPosition = FormStartPosition.CenterScreen;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
@@ -121,7 +123,7 @@ namespace CiscoReset
                 Text = "Click a device to tick or untick it.   Blue = working,  green = done,  red = problem,  gray = not reachable." };
             var tileButtons = Row(Btn("Test connection", Test_Click),
                                   Btn("Tick all", (s, e) => SetAllTicked(true)), Btn("Tick none", (s, e) => SetAllTicked(false)));
-            var gTiles = Group("2. Cisco devices   (tick the ones to reset)", tilePanel, new Control[] { tileHint }, new Control[] { tileButtons });
+            var gTiles = Group("2. Devices   (tick the ones to reset - EDGE or FortiGate, whichever this lab has)", tilePanel, new Control[] { tileHint }, new Control[] { tileButtons });
 
             // ---- 3. Reset
             var btnReset = Btn("Reset ticked devices...", Reset_Click);
@@ -133,8 +135,8 @@ namespace CiscoReset
             btnSave.ForeColor = Color.DarkGreen;
             var gReset = new GroupBox { Text = "3. Reset or save", Height = 118, Padding = new Padding(8, 4, 8, 4) };
             Stack(gReset, null, new Control[] {
-                Row(Lbl("Reset types:  write erase  >  delete vlan.dat (switches only)  >  reload  -  in order " + string.Join(", ", tiles.Select(x => x.Device.Name)) + ".")),
-                Row(Lbl("Save types:  wr  (saves the running configuration, nothing is erased or reloaded).")),
+                Row(Lbl("Reset types:  write erase  >  delete vlan.dat (switches only)  >  reload  -  FortiGate: execute factoryreset  -  in order " + string.Join(", ", tiles.Select(x => x.Device.Name)) + ".")),
+                Row(Lbl("Save types:  wr  (saves the running configuration, nothing is erased or reloaded). A FortiGate saves by itself.")),
                 Row(btnReset, btnSave, btnStop) }, null);
 
             // ---- status
@@ -345,6 +347,11 @@ namespace CiscoReset
             if (reach["baba"] && (!reach["cucm"] || !reach["edge"]))
                 Logger.Write("Tip: if CUCM or EDGE is not reachable but coreBABA is, this PC may be missing its route (route add 10.0.0.0 mask 255.0.0.0 10." + m + ".1.4), " +
                              "the router its route back to this PC, or (EDGE) 'transport input telnet' on its vty lines.");
+            if (reach["baba"] && settings.TickForti && !reach["forti"])
+                Logger.Write("Tip: if the FortiGate is not reachable, add telnet to the allowaccess of the interface this PC reaches it on " +
+                             "(config system interface > edit <port> > set allowaccess ping https ssh telnet).");
+            if (settings.TickForti && settings.TickEdge && settings.FortiIp == settings.EdgeIp)
+                Logger.Write("Note: EDGE and FortiGate share the address " + settings.EdgeIp + ". Tick only the one this lab has.");
             SetBusy(false);
         }
 
@@ -374,10 +381,18 @@ namespace CiscoReset
             foreach (DeviceTile t in todo)
             {
                 sb.AppendLine("   " + (i++) + ".  " + t.Device.Name + "   " + t.Device.Address(m));
-                sb.AppendLine("         " + (t.Device.Kind == DeviceKind.Switch ? "write erase, delete vlan.dat, reload" : "write erase, reload"));
+                sb.AppendLine("         " + (t.Device.Kind == DeviceKind.Switch ? "write erase, delete vlan.dat, reload"
+                                           : t.Device.Kind == DeviceKind.Fortigate ? "execute factoryreset (back to factory settings, 192.168.1.99)"
+                                           : "write erase, reload"));
             }
             sb.AppendLine();
             sb.AppendLine("The saved configuration is erased and the devices restart. This can't be undone.");
+            if (todo.Any(t => t.Device.Key == "edge") && todo.Any(t => t.Device.Key == "forti") &&
+                settings.EdgeIp == settings.FortiIp)
+            {
+                sb.AppendLine();
+                sb.AppendLine("EDGE and FortiGate use the same address. Only the one that is really there is reset; the other shows a problem.");
+            }
             sb.AppendLine();
             sb.AppendLine("Afterwards Telnet won't work on them until they are set up again with the console cable.");
             if (MessageBox.Show(this, sb.ToString(), "Confirm reset", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,

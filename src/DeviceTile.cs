@@ -208,6 +208,13 @@ namespace CiscoReset
                     using (var p = new Pen(Color.FromArgb(150, 160, 172), 1.5f))
                         for (int i = 0; i < 2; i++) g.DrawRectangle(p, r.Right - 70 + i * 34, r.Y + 1, 28, 8);
                 }
+                else if (Device.Kind == DeviceKind.Fortigate)
+                {
+                    // FortiGate 60E/60F: two red WAN ports, then the internal ports
+                    using (var wan = new SolidBrush(Color.FromArgb(218, 41, 28)))
+                        for (int i = 0; i < 2; i++) g.FillRectangle(wan, r.X + 6 + i * 12, r.Y + 2, 8, 6);
+                    for (int i = 0; i < 7; i++) g.FillRectangle(b, r.X + 38 + i * 12, r.Y + 2, 8, 6);
+                }
                 else
                 {
                     // router: a few ports and a phone handset (CallManager Express)

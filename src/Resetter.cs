@@ -2,6 +2,7 @@
 //   enable, write erase, delete vlan.dat (switches only), reload
 // waiting for the right prompt before every answer.
 // SaveConfig logs in the same way and types "wr" (write memory) instead.
+// A FortiGate (60E/60F) gets its own login and "execute factoryreset" instead (see RunFortigate).
 // C# 5 / .NET Framework 4.5+ compatible.
 using System;
 using System.Text;
@@ -15,6 +16,8 @@ namespace CiscoReset
         public string Username = "admin";
         public string Password = "pass";
         public string EnablePassword = "pass";
+        public string FortiUsername = "admin";   // FortiGate login (no enable step on FortiOS)
+        public string FortiPassword = "pass";
     }
 
     public class ResetResult
@@ -46,6 +49,15 @@ namespace CiscoReset
         static readonly Regex RxDeleteName = new Regex(@"delete filename \[[^\]]*\]\? ?\z", O);
         static readonly Regex RxConfigMode = new Regex(@"(?:\A|[\r\n])[^\s>#]{1,63}\([^)]*\)# ?\z", O);
 
+        // FortiOS: the prompt has a space before the #, e.g. "FGT60F # " or "FGT60F (global) # ".
+        static readonly Regex RxFortiPrompt = new Regex(@"(?:\A|[\r\n])([^\s>#\[\]()]{1,63})(?: \([^)]*\))? # ?\z", O);
+        static readonly Regex RxFortiLogin = new Regex(@"login: ?\z", O);
+        static readonly Regex RxFortiBadLogin = new Regex(@"login incorrect|login failed|permission denied", O);
+        static readonly Regex RxFortiNewPass = new Regex(@"(forced to change your password|new password: ?\z)", O);
+        static readonly Regex RxFortiBanner = new Regex(@"\(press 'a' to accept\): ?\z", O);
+        static readonly Regex RxYesNo = new Regex(@"\(y/n\) ?\z", O);
+        static readonly Regex RxFortiResetting = new Regex(@"resetting to factory default|system is (rebooting|resetting)", O);
+
         const int StepTimeout = 30000;
 
         /// <summary>
@@ -55,6 +67,7 @@ namespace CiscoReset
         public static ResetResult Run(Device dev, string address, int pcNumber, Credentials cred, bool checkName,
                                       Action<int, string> progress, Action<string> log, CancellationToken ct)
         {
+            if (dev.Kind == DeviceKind.Fortigate) return RunFortigate(address, pcNumber, cred, checkName, progress, log, ct);
             var r = new ResetResult();
             string host;
             int port;
@@ -144,6 +157,12 @@ namespace CiscoReset
         public static ResetResult SaveConfig(Device dev, string address, int pcNumber, Credentials cred, bool checkName,
                                              Action<int, string> progress, Action<string> log, CancellationToken ct)
         {
+            if (dev.Kind == DeviceKind.Fortigate)
+            {
+                // FortiOS saves every change as soon as it is made: there is no "wr" to type.
+                progress(100, "Nothing to do: a FortiGate saves its configuration by itself");
+                return new ResetResult { Ok = true, Message = "Nothing to do: a FortiGate saves its configuration by itself" };
+            }
             var r = new ResetResult();
             string host;
             int port;
@@ -208,6 +227,156 @@ namespace CiscoReset
             return r;
         }
 
+        // ================================================================== FortiGate 60E / 60F
+        /// <summary>
+        /// Resets a FortiGate: logs in (login: / Password:) and types "execute factoryreset", answering y.
+        /// The FortiGate erases its configuration and restarts with the factory settings (192.168.1.99).
+        /// </summary>
+        static ResetResult RunFortigate(string address, int pcNumber, Credentials cred, bool checkName,
+                                        Action<int, string> progress, Action<string> log, CancellationToken ct)
+        {
+            var r = new ResetResult();
+            string host;
+            int port;
+            Device.SplitHostPort(address, out host, out port);
+            var lines = new LineLog(log);
+            bool confirmed = false;
+            try
+            {
+                progress(5, "Connecting...");
+                TelnetSession t;
+                try { t = TelnetSession.Connect(host, port, 4000, ct); }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception)
+                {
+                    throw new ResetFailed("Can't reach " + address + " (Telnet). Is it on, and is telnet in the interface's allowaccess? Nothing was changed.");
+                }
+                using (t)
+                using (ct.Register(t.Dispose))
+                {
+                    t.Received += lines.Add;
+
+                    progress(15, "Logging in...");
+                    r.Hostname = FortiLogin(t, cred, lines, ct);
+                    progress(40, "Logged in to " + r.Hostname);
+
+                    if (checkName)
+                    {
+                        // Only "-12" / "_12" endings count: the default FortiGate name is its serial number (FGT60FTK2109xxxx).
+                        Match m = Regex.Match(r.Hostname, @"[-_](\d{1,2})$");
+                        int n;
+                        if (m.Success && int.TryParse(m.Groups[1].Value, out n) && n != pcNumber)
+                            throw new ResetFailed(r.Hostname + " looks like PC " + n + "'s device, not PC " + pcNumber +
+                                                  "'s. Nothing was reset. Check the PC number.");
+                    }
+
+                    progress(60, "Factory reset (execute factoryreset)...");
+                    t.Send("execute factoryreset");
+                    var pats = new[] { RxYesNo, RxFortiPrompt };
+                    int i = t.Expect(pats, StepTimeout, ct);
+                    if (i == 1)
+                        throw new ResetFailed("execute factoryreset failed: " + LastLine(t.LastBefore) + ". Nothing was reset.");
+                    if (i == TelnetSession.Closed) throw new ResetFailed("The FortiGate closed the connection before asking to confirm. Nothing was reset.");
+                    if (i == TelnetSession.Timeout) throw new ResetFailed("No answer from the FortiGate after 'execute factoryreset'. Nothing was reset.");
+
+                    // "This operation will reset the system to factory default! Do you want to continue? (y/n)"
+                    t.Send("y");
+                    confirmed = true;
+                    lines.Note("(answered y)");
+                    progress(85, "Resetting to factory default...");
+
+                    i = t.Expect(new[] { RxFortiResetting, RxFortiPrompt }, StepTimeout, ct);
+                    if (i == 1)
+                        throw new ResetFailed("The FortiGate did not reset: " + LastLine(t.LastBefore) + ".");
+                    if (i == TelnetSession.Timeout)
+                        throw new ResetFailed("No answer from the FortiGate after confirming the factory reset. Check it with the console cable.");
+                    if (i == 0) t.WaitClosed(15000, ct);
+                    lines.Flush();
+
+                    r.Ok = true;
+                    r.Message = "Factory reset and restarting (comes back as 192.168.1.99)";
+                    progress(100, r.Message);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                lines.Flush();
+                r.Message = confirmed ? "Stopped after confirming the factory reset (it may still be resetting)" : "Stopped. Nothing was reset.";
+            }
+            catch (ResetFailed ex)
+            {
+                lines.Flush();
+                r.Message = ex.Message.Replace("Nothing was erased.", "Nothing was reset.");
+            }
+            catch (Exception ex)
+            {
+                lines.Flush();
+                r.Message = "Error: " + ex.Message + (confirmed ? " (The factory reset was already confirmed.)" : "");
+            }
+            return r;
+        }
+
+        /// <summary>Logs in to a FortiGate and gets to the "NAME # " prompt. Returns the hostname.</summary>
+        static string FortiLogin(TelnetSession t, Credentials cred, LineLog lines, CancellationToken ct)
+        {
+            // Cisco prompts are checked too, so a Cisco router at this address gives a clear message.
+            var pats = new[] { RxFortiLogin, RxUsername, RxPassword, RxFortiPrompt, RxFortiBadLogin, RxFortiNewPass, RxFortiBanner,
+                               RxPrivPrompt, RxUserPrompt, RxBadLogin };
+            int userTries = 0, passTries = 0, nudges = 0, banners = 0;
+            DateTime end = DateTime.UtcNow.AddSeconds(45);
+            while (DateTime.UtcNow < end)
+            {
+                int i = t.Expect(pats, 4000, ct);
+                switch (i)
+                {
+                    case 0:   // FGT60F login:
+                    case 1:   // Username:
+                        if (++userTries > 1)
+                            throw new ResetFailed("Wrong FortiGate username or password (" + cred.FortiUsername + "). Nothing was reset. Check Settings.");
+                        t.Send(cred.FortiUsername);
+                        break;
+                    case 2:   // Password:
+                        if (++passTries > 2)
+                            throw new ResetFailed("Wrong FortiGate password. Nothing was reset. Check Settings.");
+                        t.Send(cred.FortiPassword);
+                        lines.Note("(password sent)");
+                        break;
+                    case 3:   // FGT60F #
+                        return t.LastMatch.Groups[1].Value;
+                    case 4:   // "Login incorrect" - a new login: prompt follows, and userTries catches that
+                    case 9:
+                        break;
+                    case 5:
+                        throw new ResetFailed("The FortiGate wants a new admin password (first login after a reset). " +
+                                              "Set it with the console cable or the web page first. Nothing was reset.");
+                    case 6:   // pre-login banner
+                        if (++banners > 2) throw new ResetFailed("The FortiGate login banner keeps coming back. Nothing was reset.");
+                        t.Send("a");
+                        break;
+                    case 7:   // HOST#
+                    case 8:   // HOST>
+                        throw new ResetFailed(t.LastMatch.Groups[1].Value + " is a Cisco device, not a FortiGate. Nothing was reset. " +
+                                              "Untick the FortiGate tile and tick the Cisco one instead.");
+                    case TelnetSession.Closed:
+                        throw new ResetFailed("The FortiGate closed the connection while logging in. Nothing was reset." +
+                                              (userTries > 0 ? " (Wrong username or password?)" : ""));
+                    case TelnetSession.Timeout:
+                        if (++nudges > 3) throw new ResetFailed("No login prompt from the FortiGate. Nothing was reset.");
+                        t.Send("");
+                        break;
+                }
+            }
+            throw new ResetFailed("Could not log in to the FortiGate (took too long). Nothing was reset.");
+        }
+
+        static string LastLine(string text)
+        {
+            string[] parts = (text ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = parts.Length - 1; i >= 0; i--)
+                if (parts[i].Trim().Length > 0 && !parts[i].Trim().StartsWith("execute ")) return parts[i].Trim();
+            return "no output";
+        }
+
         static string FirstErrorLine(string text)
         {
             foreach (string l in text.Split('\r', '\n'))
@@ -218,7 +387,7 @@ namespace CiscoReset
         /// <summary>Logs in and gets to the # prompt. Returns the device's hostname.</summary>
         static string Login(TelnetSession t, Credentials cred, LineLog lines, CancellationToken ct)
         {
-            var pats = new[] { RxUsername, RxPassword, RxPrivPrompt, RxUserPrompt, RxBadLogin, RxNoVtyPass, RxNoEnablePass, RxConfigMode };
+            var pats = new[] { RxUsername, RxPassword, RxPrivPrompt, RxUserPrompt, RxBadLogin, RxNoVtyPass, RxNoEnablePass, RxConfigMode, RxFortiPrompt };
             int userTries = 0, passTries = 0, enableTries = 0, enableCmds = 0, nudges = 0;
             bool enableSent = false;
             DateTime end = DateTime.UtcNow.AddSeconds(45);
@@ -260,6 +429,9 @@ namespace CiscoReset
                     case 7:   // HOST(config)#  - someone left it in config mode
                         t.Send("end");
                         break;
+                    case 8:   // "FGT60F # " - the EDGE address answers with a FortiGate, not a Cisco router
+                        throw new ResetFailed(t.LastMatch.Groups[1].Value + " is a FortiGate, not a Cisco device. Nothing was erased. " +
+                                              "Untick this tile and tick the FortiGate one instead.");
                     case TelnetSession.Closed:
                         throw new ResetFailed("The device closed the connection while logging in. Nothing was erased.");
                     case TelnetSession.Timeout:
